@@ -299,3 +299,85 @@
 (define-read-only (get-vault (testator principal) (vault-id uint))
   (map-get? legacy-vaults { testator: testator, vault-id: vault-id })
 )
+
+(define-map digital-assets
+  { testator: principal, asset-id: uint }
+  {
+    asset-type: (string-ascii 50),
+    asset-name: (string-ascii 100),
+    asset-value: uint,
+    metadata-uri: (string-ascii 200),
+    beneficiary: principal,
+    is-transferred: bool,
+    registered-at: uint
+  }
+)
+
+(define-map asset-counters
+  { testator: principal }
+  { next-asset-id: uint }
+)
+
+(define-public (register-digital-asset (asset-type (string-ascii 50)) (asset-name (string-ascii 100)) (asset-value uint) (metadata-uri (string-ascii 200)) (beneficiary principal))
+  (let ((asset-id (get-next-asset-id tx-sender)))
+    (asserts! (is-some (map-get? wills { testator: tx-sender })) err-not-found)
+    (asserts! (not (get is-executed (unwrap! (map-get? wills { testator: tx-sender }) err-not-found))) err-will-executed)
+    (map-set digital-assets
+      { testator: tx-sender, asset-id: asset-id }
+      {
+        asset-type: asset-type,
+        asset-name: asset-name,
+        asset-value: asset-value,
+        metadata-uri: metadata-uri,
+        beneficiary: beneficiary,
+        is-transferred: false,
+        registered-at: stacks-block-height
+      }
+    )
+    (map-set asset-counters { testator: tx-sender } { next-asset-id: (+ asset-id u1) })
+    (try! (update-activity))
+    (ok asset-id)
+  )
+)
+
+(define-public (update-asset-metadata (asset-id uint) (new-metadata-uri (string-ascii 200)))
+  (let ((asset-data (unwrap! (map-get? digital-assets { testator: tx-sender, asset-id: asset-id }) err-not-found)))
+    (asserts! (not (get is-transferred asset-data)) err-will-executed)
+    (map-set digital-assets
+      { testator: tx-sender, asset-id: asset-id }
+      (merge asset-data { metadata-uri: new-metadata-uri })
+    )
+    (try! (update-activity))
+    (ok true)
+  )
+)
+
+(define-public (transfer-digital-asset (testator principal) (asset-id uint))
+  (let ((asset-data (unwrap! (map-get? digital-assets { testator: testator, asset-id: asset-id }) err-not-found)))
+    (asserts! (can-execute-will testator) err-will-not-ready)
+    (asserts! (not (get is-transferred asset-data)) err-already-claimed)
+    (map-set digital-assets
+      { testator: testator, asset-id: asset-id }
+      (merge asset-data { is-transferred: true })
+    )
+    (ok (get beneficiary asset-data))
+  )
+)
+
+(define-private (get-next-asset-id (testator principal))
+  (match (map-get? asset-counters { testator: testator })
+    counter-data (get next-asset-id counter-data)
+    u1
+  )
+)
+
+(define-read-only (get-digital-asset (testator principal) (asset-id uint))
+  (map-get? digital-assets { testator: testator, asset-id: asset-id })
+)
+
+(define-read-only (verify-asset-ownership (testator principal) (asset-id uint))
+  (match (map-get? digital-assets { testator: testator, asset-id: asset-id })
+    asset-data (not (get is-transferred asset-data))
+    false
+  )
+)
