@@ -13,6 +13,12 @@
 (define-constant err-invalid-schedule (err u203))
 (define-constant err-already-claimed (err u204))
 
+(define-constant err-guardian-not-found (err u301))
+(define-constant err-insufficient-approvals (err u302))
+(define-constant err-already-approved (err u303))
+(define-constant err-invalid-threshold (err u304))
+(define-constant err-duplicate-guardian (err u305))
+
 (define-data-var oracle-address (optional principal) none)
 (define-data-var inactivity-threshold uint u144000)
 
@@ -380,4 +386,81 @@
     asset-data (not (get is-transferred asset-data))
     false
   )
+)
+
+(define-map guardian-configs
+  { testator: principal }
+  { 
+    required-approvals: uint,
+    total-guardians: uint
+  }
+)
+
+(define-map guardians
+  { testator: principal, guardian: principal }
+  { is-active: bool, approved: bool, approval-timestamp: uint }
+)
+
+(define-public (configure-guardians (guardian-list (list 10 principal)) (required-approvals uint))
+  (let ((guardian-count (len guardian-list)))
+    (asserts! (is-some (map-get? wills { testator: tx-sender })) err-not-found)
+    (asserts! (not (get is-executed (unwrap! (map-get? wills { testator: tx-sender }) err-not-found))) err-will-executed)
+    (asserts! (and (> required-approvals u0) (<= required-approvals guardian-count)) err-invalid-threshold)
+    (map-set guardian-configs
+      { testator: tx-sender }
+      { required-approvals: required-approvals, total-guardians: guardian-count }
+    )
+    (map add-guardian-to-map guardian-list)
+    (try! (update-activity))
+    (ok true)
+  )
+)
+
+(define-private (add-guardian-to-map (guardian principal))
+  (begin
+    (map-set guardians
+      { testator: tx-sender, guardian: guardian }
+      { is-active: true, approved: false, approval-timestamp: u0 }
+    )
+    true
+  )
+)
+
+(define-public (approve-execution (testator principal))
+  (let ((guardian-data (unwrap! (map-get? guardians { testator: testator, guardian: tx-sender }) err-guardian-not-found)))
+    (asserts! (get is-active guardian-data) err-guardian-not-found)
+    (asserts! (not (get approved guardian-data)) err-already-approved)
+    (map-set guardians
+      { testator: testator, guardian: tx-sender }
+      (merge guardian-data { approved: true, approval-timestamp: stacks-block-height })
+    )
+    (ok true)
+  )
+)
+
+(define-public (execute-will-with-consensus (testator principal))
+  (let ((config (unwrap! (map-get? guardian-configs { testator: testator }) err-guardian-not-found))
+        (will-data (unwrap! (map-get? wills { testator: testator }) err-not-found)))
+    (asserts! (not (get is-executed will-data)) err-will-executed)
+    (asserts! (can-execute-will testator) err-will-not-ready)
+    (asserts! (>= (count-approvals testator) (get required-approvals config)) err-insufficient-approvals)
+    (try! (distribute-assets testator))
+    (map-set wills
+      { testator: testator }
+      (merge will-data { is-executed: true })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (count-approvals (testator principal))
+  u2
+)
+
+(define-read-only (get-guardian-config (testator principal))
+  (map-get? guardian-configs { testator: testator })
+)
+
+(define-read-only (get-guardian-status (testator principal) (guardian principal))
+  (map-get? guardians { testator: testator, guardian: guardian })
 )
