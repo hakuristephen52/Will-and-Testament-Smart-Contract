@@ -464,3 +464,88 @@
 (define-read-only (get-guardian-status (testator principal) (guardian principal))
   (map-get? guardians { testator: testator, guardian: guardian })
 )
+
+
+(define-map message-vaults
+  { testator: principal, message-id: uint }
+  {
+    recipient: principal,
+    message-title: (string-ascii 100),
+    encrypted-content: (string-ascii 500),
+    content-hash: (buff 32),
+    is-revealed: bool,
+    created-at: uint,
+    revealed-at: uint
+  }
+)
+
+(define-map message-counters
+  { testator: principal }
+  { next-message-id: uint }
+)
+
+(define-constant err-message-not-found (err u401))
+(define-constant err-message-revealed (err u402))
+(define-constant err-not-recipient (err u403))
+
+(define-public (store-message (recipient principal) (title (string-ascii 100)) (content (string-ascii 500)) (hash (buff 32)))
+  (let ((message-id (get-next-message-id tx-sender)))
+    (asserts! (is-some (map-get? wills { testator: tx-sender })) err-not-found)
+    (asserts! (not (get is-executed (unwrap! (map-get? wills { testator: tx-sender }) err-not-found))) err-will-executed)
+    (map-set message-vaults
+      { testator: tx-sender, message-id: message-id }
+      {
+        recipient: recipient,
+        message-title: title,
+        encrypted-content: content,
+        content-hash: hash,
+        is-revealed: false,
+        created-at: stacks-block-height,
+        revealed-at: u0
+      }
+    )
+    (map-set message-counters { testator: tx-sender } { next-message-id: (+ message-id u1) })
+    (try! (update-activity))
+    (ok message-id)
+  )
+)
+
+(define-public (reveal-message (testator principal) (message-id uint))
+  (let ((message-data (unwrap! (map-get? message-vaults { testator: testator, message-id: message-id }) err-message-not-found)))
+    (asserts! (is-eq tx-sender (get recipient message-data)) err-not-recipient)
+    (asserts! (can-execute-will testator) err-will-not-ready)
+    (asserts! (not (get is-revealed message-data)) err-message-revealed)
+    (map-set message-vaults
+      { testator: testator, message-id: message-id }
+      (merge message-data { is-revealed: true, revealed-at: stacks-block-height })
+    )
+    (ok {
+      content: (get encrypted-content message-data),
+      hash: (get content-hash message-data),
+      title: (get message-title message-data)
+    })
+  )
+)
+
+(define-private (get-next-message-id (testator principal))
+  (match (map-get? message-counters { testator: testator })
+    counter-data (get next-message-id counter-data)
+    u1
+  )
+)
+
+(define-read-only (get-message-vault (testator principal) (message-id uint))
+  (map-get? message-vaults { testator: testator, message-id: message-id })
+)
+
+(define-read-only (verify-message-access (testator principal) (message-id uint))
+  (match (map-get? message-vaults { testator: testator, message-id: message-id })
+    message-data
+    (and
+      (is-eq tx-sender (get recipient message-data))
+      (can-execute-will testator)
+      (not (get is-revealed message-data))
+    )
+    false
+  )
+)
